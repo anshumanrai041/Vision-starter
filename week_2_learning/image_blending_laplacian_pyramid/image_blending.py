@@ -1,169 +1,166 @@
 
 import cv2
 import numpy as np
+import matplotlib.pyplot as plt
 
-# 1. Read Images
-# ==========================================================
 
-apple = cv2.imread(
-    "week_2_learning/image_blending_laplacian_pyramid/fruit1.jpg"
+# STEP 1: READ TWO IMAGES
+# ==========================================
+
+img1 = cv2.imread(r"week_2_learning\image_blending_laplacian_pyramid\photo1.jpg")
+img2 = cv2.imread(r"week_2_learning\image_blending_laplacian_pyramid\photo2.jpg")
+
+if img1 is None or img2 is None:
+    raise ValueError("Image not found! Check image paths.")
+
+# Resize both images to the same dimensions
+img2 = cv2.resize(img2, (img1.shape[1], img1.shape[0]))
+
+height, width = img1.shape[:2]
+
+print("Height:", height)
+print("Width:", width)
+
+
+# Convert images to float32
+# Important for correct Laplacian subtraction
+img1 = img1.astype(np.float32)
+img2 = img2.astype(np.float32)
+
+
+
+# STEP 2: CREATE MASK
+# ==========================================
+
+mask = np.tile(
+    np.linspace(0, 1, width, dtype=np.float32),
+    (height, 1)
 )
 
-orange = cv2.imread(
-    "week_2_learning/image_blending_laplacian_pyramid/fruit2.webp"
-)
 
-if apple is None or orange is None:
-    raise FileNotFoundError("Check image paths!")
+# STEP 3: CREATE GAUSSIAN PYRAMID
+# ==========================================
 
-# Resize both images to 800 x 800
-apple = cv2.resize(apple, (800, 800))
-orange = cv2.resize(orange, (800, 800))
+level = 5
 
-print("Apple:", apple.shape)
-print("Orange:", orange.shape)
+def GaussianPyramid(image):
 
-# 2. Create Gaussian Pyramids
-# ==========================================================
+    gp = [image]
 
-levels = 6
+    for i in range(level):
 
-gp_apple = [apple.copy()]
-gp_orange = [orange.copy()]
+        gp.append(cv2.pyrDown(gp[-1]))
 
-for i in range(levels):
-    gp_apple.append(cv2.pyrDown(gp_apple[-1]))
-    gp_orange.append(cv2.pyrDown(gp_orange[-1]))
+    return gp
 
-# 3. Create Laplacian Pyramids
-# ==========================================================
 
-def create_laplacian_pyramid(gp):
+gp_of_image1 = GaussianPyramid(img1)
+gp_of_image2 = GaussianPyramid(img2)
+gp_of_mask = GaussianPyramid(mask)
+
+
+# STEP 4: CREATE LAPLACIAN PYRAMID
+# ==========================================
+
+def LaplacianPyramid(gp):
 
     lp = []
 
     for i in range(len(gp) - 1):
 
+        h, w = gp[i].shape[:2]
+
         expanded = cv2.pyrUp(
             gp[i + 1],
-            dstsize=(gp[i].shape[1], gp[i].shape[0])
+            dstsize=(w, h)
         )
 
-        lap = cv2.subtract(gp[i], expanded)
+        laplacian = gp[i] - expanded
 
-        lp.append(lap)
+        lp.append(laplacian)
 
+    # Add smallest Gaussian level
     lp.append(gp[-1])
 
     return lp
 
 
-lp_apple = create_laplacian_pyramid(gp_apple)
-lp_orange = create_laplacian_pyramid(gp_orange)
+lp1 = LaplacianPyramid(gp_of_image1)
+lp2 = LaplacianPyramid(gp_of_image2)
 
-# 4. Create Smooth Blending Mask
-# ==========================================================
 
-mask = np.zeros((800, 800), dtype=np.float32)
-
-# Create gradual transition around the center
-transition_width = 200
-
-center = 400
-
-for x in range(800):
-
-    value = 0.5 - (x - center) / transition_width
-
-    mask[:, x] = np.clip(value, 0, 1)
-
-# Gaussian pyramid of mask
-gp_mask = [mask]
-
-for i in range(levels):
-
-    gp_mask.append(cv2.pyrDown(gp_mask[-1]))
-
-# 5. Blend Laplacian Pyramids
-# ==========================================================
+# STEP 5: BLEND LAPLACIAN PYRAMIDS
+# ==========================================
 
 blended_pyramid = []
 
-for la, lo, gm in zip(
-    lp_apple,
-    lp_orange,
-    gp_mask
-):
+for i in range(len(lp1)):
 
-    # Convert mask into 3 channels
-    gm = cv2.merge([gm, gm, gm])
+    # Add third dimension to mask
+    m = gp_of_mask[i][:, :, np.newaxis]#np.newaxis add new axis to the mask pyramids as it has nolt 2 dimention and laplacian has 3 dimention
 
-    # Convert images to float
-    la = la.astype(np.float32)
-    lo = lo.astype(np.float32)
+    # Blend corresponding pyramid levels
+    result = lp1[i] * (1 - m) + lp2[i] * m
 
-    # Laplacian blending formula
-    blended = (
-        la * gm +
-        lo * (1.0 - gm)
-    )
-
-    blended_pyramid.append(blended)
-
-# 6. Reconstruct Final Image
-# ==========================================================
-
-reconstructed = blended_pyramid[-1]
-
-for i in range(len(blended_pyramid) - 2, -1, -1):
-
-    reconstructed = cv2.pyrUp(
-        reconstructed,
-        dstsize=(
-            blended_pyramid[i].shape[1],
-            blended_pyramid[i].shape[0]
-        )
-    )
-
-    reconstructed = cv2.add(
-        reconstructed,
-        blended_pyramid[i]
-    )
+    blended_pyramid.append(result)
 
 
-# Convert to uint8
-reconstructed = np.clip(
-    reconstructed, 0, 255
-).astype(np.uint8)
+# STEP 6: RECONSTRUCT FINAL IMAGE
+# ==========================================
 
-# 7. Direct Blend For Comparison
-# ==========================================================
+result = blended_pyramid[-1]
 
-direct_mask = np.zeros((800, 800), dtype=np.float32)
-direct_mask[:, :400] = 1
+for i in range(level - 1, -1, -1):
 
-direct_mask = cv2.merge(
-    [direct_mask, direct_mask, direct_mask]
-)
+    # Get current pyramid level dimensions
+    h, w = blended_pyramid[i].shape[:2]
 
-direct_blend = (
-    apple.astype(np.float32) * direct_mask +
-    orange.astype(np.float32) * (1 - direct_mask)
-)
+    # Expand smaller image
+    result = cv2.pyrUp(result, dstsize=(w, h))
 
-direct_blend = direct_blend.astype(np.uint8)
+    # Add missing details
+    result = result + blended_pyramid[i]
 
-# 8. Display Results
-# ==========================================================
 
-cv2.imshow("Original Apple", apple)
-cv2.imshow("Original Orange", orange)
 
-cv2.imshow("Direct Blend", direct_blend)
 
-cv2.imshow("Laplacian Pyramid Blending", reconstructed)
+# STEP 7: CONVERT AND SAVE FINAL IMAGE
+# ==========================================
 
-cv2.imwrite("laplacian_blended_800x800.jpg", reconstructed)
+result = np.clip(result, 0, 255)
+result = result.astype(np.uint8)
 
-cv2.waitKey(0)
-cv2.destroyAllWindows()
+cv2.imwrite("blended_result.jpg", result)
+
+
+
+# STEP 8: DISPLAY ALL RESULTS
+# ==========================================
+
+plt.figure(figsize=(15, 8))
+
+plt.subplot(2, 2, 1)
+plt.imshow(cv2.cvtColor(img1.astype(np.uint8), cv2.COLOR_BGR2RGB))
+plt.title("Image 1")
+plt.axis("off")
+
+plt.subplot(2, 2, 2)
+plt.imshow(cv2.cvtColor(img2.astype(np.uint8), cv2.COLOR_BGR2RGB))
+plt.title("Image 2")
+plt.axis("off")
+
+plt.subplot(2, 2, 3)
+plt.imshow(mask, cmap="gray")
+plt.title("Gradient Mask")
+plt.axis("off")
+
+plt.subplot(2, 2, 4)
+plt.imshow(cv2.cvtColor(result, cv2.COLOR_BGR2RGB))
+plt.title("Final Blended Image")
+plt.axis("off")
+
+plt.tight_layout()
+plt.show()
+
+print("Image blending completed successfully!")
+print("Final image saved as blended_result.jpg")
